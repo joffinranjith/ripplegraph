@@ -59,6 +59,23 @@ def window_db(start: float, length: float) -> dict:
 
 def main() -> int:
     failures: list[str] = []
+    missing = [p for p in (MANIFEST, SEGMENTS) if not p.is_file()]
+    if missing:
+        print(
+            "This gate needs the build's own timing data, which `--clean` removes:",
+            file=sys.stderr,
+        )
+        for path in missing:
+            print(f"  missing {path}", file=sys.stderr)
+        print(
+            "\nRe-run the pipeline with `python scripts/produce_demo_video.py --keep` "
+            "to regenerate it, or check the committed film with:\n"
+            f"  ffmpeg -i demo/RippleGraph-Demo-2min.mp4 -af "
+            f"silencedetect=noise=-45dB:d=1.1 -f null -",
+            file=sys.stderr,
+        )
+        return 2
+
     info = media.stream_info(FILM)
     details = media.stream_details(FILM)
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
