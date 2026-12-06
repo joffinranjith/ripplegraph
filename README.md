@@ -43,8 +43,8 @@ npm test             # 119 tests
 
 | Artefact | What it shows |
 | --- | --- |
-| [`demo/RippleGraph-Demo-2min.mp4`](demo/RippleGraph-Demo-2min.mp4) | 1:34 narrated walkthrough, 1920x1080, 25 fps — problem, blast radius, proof by query, agent collision, governance |
-| [`demo/captions.srt`](demo/captions.srt) | The same narration as subtitles, including each scene's closing line |
+| [`demo/RippleGraph-Demo-2min.mp4`](demo/RippleGraph-Demo-2min.mp4) | 1:01 narrated walkthrough, 1920x1080, 30 fps — problem, blast radius, proof by query, agent collision, governance |
+| [`demo/captions.srt`](demo/captions.srt) | The same narration as subtitles, timed from the voice track |
 | [`demo/screenshots/`](demo/screenshots) | Five stills: blast radius, ADR audit, 3-hop collision, live envelope, custom ingest |
 
 The film is generated, not screen-grabbed by hand. `scripts/produce_demo_video.py` drives the whole pipeline:
@@ -53,7 +53,7 @@ The film is generated, not screen-grabbed by hand. `scripts/produce_demo_video.p
 python scripts/produce_demo_video.py
 ```
 
-It synthesises narration (edge-tts), records each scene with Playwright's screencast at 1920x1080 while replaying the choreography in `scripts/demo_storyboard.py`, then muxes and concatenates to H.264. Durations are measured, not assumed: clip lengths come from the real voice track, trimmed to the 25 fps frame grid, and the assembler fails if the total reaches 120 seconds.
+It synthesises narration (edge-tts), records each scene with Playwright's screencast at 1920x1080 while replaying the choreography in `scripts/demo_storyboard.py`, then joins every segment in one `concat` filtergraph and encodes once to H.264. Durations are measured, not assumed: a scene lasts exactly as long as its voice plus 0.95 s of padding, the picture is cloned or cut to fit the voice (never the other way round), and `scripts/verify_demo_audio.py` fails the build if any speech-to-speech gap is wider than that padding.
 
 ---
 

@@ -337,24 +337,35 @@ async function recordAppScene(browser, scene, problems) {
   await page.evaluate((text) => window.__studio.chapter(text), scene.chapter);
 
   const startedAt = Date.now();
-  const deadline = scene.clip * 1000;
+  const deadline = scene.targetDuration * 1000;
   const transcript = [];
 
-  // Beats and captions share one clock, so a single merged queue keeps them in
-  // order without drift between two timers.
-  const queue = [
-    ...scene.beats.map((beat) => ({ at: beat.at, kind: 'beat', payload: beat })),
-    ...(scene.captions ?? []).map((caption) => ({ at: caption.at, kind: 'caption', payload: caption })),
-  ];
+  // Beats are authored in "script seconds" — the narration's own timeline — but
+  // the clip is `voice + 0.95s`. Rescale so the last beat lands just before the
+  // cut instead of being stranded whichever way the voice ran.
+  const scriptEnd = Math.max(
+    scene.audioDuration,
+    ...scene.beats.map((beat) => beat.at),
+  );
+  const usable = Math.max(1.0, scene.targetDuration - 1.1);
+  const scale = scriptEnd > 0 ? usable / scriptEnd : 1;
 
-  // The narration usually ends well before the clip does. Without this the
-  // caption bar sits empty for the last few seconds, which reads like the film
-  // has stalled; `hold` is a short closing line that covers that gap.
-  if (scene.hold) {
-    const from = Math.min(scene.clip - 1.2, (scene.audio_start ?? 0) + (scene.narration ?? 0) + 0.45);
-    queue.push({ at: from, kind: 'caption', payload: { at: from, until: scene.clip, text: scene.hold } });
+  const queue = [
+    ...scene.beats.map((beat) => ({ at: beat.at * scale, kind: 'beat', payload: beat })),
+    ...(scene.captions ?? []).map((caption) => ({
+      at: caption.at,
+      kind: 'caption',
+      payload: caption,
+    })),
+  ].sort((a, b) => a.at - b.at);
+
+  // A beat scheduled past the cut would silently vanish; report it instead.
+  const lastBeat = Math.max(0, ...scene.beats.map((beat) => beat.at * scale));
+  if (lastBeat > scene.targetDuration - 0.2) {
+    problems.push(
+      `${scene.id}: last beat at ${lastBeat.toFixed(2)}s exceeds clip ${scene.targetDuration.toFixed(2)}s`,
+    );
   }
-  queue.sort((a, b) => a.at - b.at);
 
   for (const item of queue) {
     const wait = startedAt + item.at * 1000 - Date.now();
@@ -495,14 +506,17 @@ async function main() {
 
   for (const scene of MANIFEST.scenes) {
     if (ONLY && !ONLY.has(scene.id)) continue;
-    console.log(`recording ${scene.id} (${scene.clip.toFixed(2)}s, ${scene.beats.length} beats, ${(scene.captions ?? []).length} captions)`);
+    console.log(
+      `recording ${scene.id} (${scene.targetDuration.toFixed(2)}s, ${scene.beats.length} beats, ${(scene.captions ?? []).length} captions)`,
+    );
     const result = await recordAppScene(browser, scene, problems);
     if (result) recorded.push(result);
   }
 
   if (!ONLY || ONLY.has('outro')) {
     console.log('recording outro (closing card)');
-    const result = await recordCard(browser, MANIFEST.outro, true, problems);
+    const outro = { ...MANIFEST.outro, clip: MANIFEST.outro.targetDuration };
+    const result = await recordCard(browser, outro, true, problems);
     if (result) recorded.push(result);
   }
 

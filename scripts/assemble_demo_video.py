@@ -1,14 +1,27 @@
-"""Mux the recorded clips with narration and write the final demo artefacts.
+"""Assemble the demo film: audio-first timing, one encode, one filtergraph.
 
-Reads .scratch/video/manifest.json + recording.json, trims each clip's lead-in,
-muxes its narration at the manifest's audio offset, concatenates everything,
-and writes:
+Reads `.scratch/video/manifest.json` (written by `demo_narration.py`) and
+`.scratch/video/recording.json` (written by the recorder), then joins every
+segment in a single `concat` filtergraph and encodes once.
 
-    demo/RippleGraph-Demo-2min.mp4   libx264, crf 20, yuv420p, faststart, aac 192k
-    demo/captions.srt                one cue per caption chunk, media-relative
+Why one pass
+------------
+The previous cut muxed each scene to its own MP4, then concatenated the files.
+Each mux applied `-t <fixed length>` and `-shortest`, so a scene whose picture
+ran slightly short could clip the tail of its own audio, and every boundary
+between files was a chance for an AAC frame to be dropped. Timing came from a
+hand-written `plan` number rather than from the voice, which is what produced
+multi-second silent gaps between scenes.
 
-Every claim it prints is measured from the produced file with ffmpeg, so the
-duration and stream checks in the final report are real.
+The rules this file now follows:
+
+  * the voice is the clock — a scene is exactly `audio + 0.30 + 0.65` seconds;
+  * speech is never trimmed to fit a picture; the picture is cloned or cut
+    instead (`tpad` / `trim`);
+  * every stream is normalised before the join (1920x1080, 30fps, yuv420p,
+    setsar=1 / 48kHz, stereo, fltp), so `concat` cannot splice mismatched
+    streams;
+  * no `-shortest` anywhere.
 """
 
 from __future__ import annotations
@@ -20,15 +33,17 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import demo_narration as media  # noqa: E402
+import demo_storyboard as storyboard  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORK = ROOT / ".scratch" / "video"
 CLIPS = WORK / "clips"
 AUDIO = WORK / "audio"
-MUXED = WORK / "muxed"
 DEMO = ROOT / "demo"
 FINAL = DEMO / "RippleGraph-Demo-2min.mp4"
 CAPTIONS = DEMO / "captions.srt"
+
+WIDTH, HEIGHT, FPS = storyboard.WIDTH, storyboard.HEIGHT, storyboard.FPS
 
 
 def load(name: str) -> dict:
@@ -41,69 +56,76 @@ def load(name: str) -> dict:
 def ff(*args: str) -> None:
     completed = media.run([media.ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", *args])
     if completed.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {' '.join(args)}\n{completed.stderr[-2000:]}")
+        raise RuntimeError(f"ffmpeg failed: {' '.join(args)}\n{completed.stderr[-3000:]}")
 
 
-def mux(record: dict, manifest_scene: dict, narration_seconds: float | None, shape: dict) -> pathlib.Path:
-    """Trim the lead-in, lay the voice at audio_start, pad to the clip length."""
-    source = pathlib.Path(record["video"])
-    length = manifest_scene["clip"]
-    lead = float(record.get("lead") or 0)
-    out = MUXED / f"{record['id']}.mp4"
-    width, height, fps = shape["width"], shape["height"], shape["fps"]
-
-    args = ["-ss", f"{lead:.3f}", "-t", f"{length:.3f}", "-i", str(source)]
-    if narration_seconds:
-        voice = AUDIO / manifest_scene["audioFile"]
-        args += ["-i", str(voice)]
-        # Delay the voice by audio_start, pad the video with its last frame so
-        # the stream is exactly `length` whether or not it ran short.
-        args += [
-            "-filter_complex",
-            f"[0:v]trim=duration={length:.3f},setpts=PTS-STARTPTS,"
-            f"tpad=stop_mode=clone:stop_duration={length:.3f},"
-            f"scale={width}:{height},setsar=1,fps={fps}[v];"
-            f"[1:a]adelay={int(manifest_scene['audio_start'] * 1000)}|{int(manifest_scene['audio_start'] * 1000)},"
-            f"apad=whole_dur={length:.3f},atrim=duration={length:.3f},"
-            f"aresample=48000,aformat=channel_layouts=stereo[a]",
-            "-map", "[v]", "-map", "[a]",
-        ]
-    else:
-        args += [
-            "-filter_complex",
-            f"[0:v]trim=duration={length:.3f},setpts=PTS-STARTPTS,"
-            f"tpad=stop_mode=clone:stop_duration={length:.3f},"
-            f"scale={width}:{height},setsar=1,fps={fps}[v]",
-            "-map", "[v]",
-        ]
-
-    args += [
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-t", f"{length:.3f}", str(out),
-    ]
-    ff(*args)
-    return out
+def video_duration(path: pathlib.Path) -> float:
+    return float(media.stream_info(path).get("duration") or 0.0)
 
 
-def cards(clip_id: str, clip_seconds: float) -> pathlib.Path:
-    """A title card carries no voice, so it is only trimmed and normalised."""
-    source = CLIPS / f"{clip_id}.webm"
-    out = MUXED / f"{clip_id}.mp4"
-    information = media.stream_info(source)
-    lead = max(0.0, (information["duration"] or clip_seconds) - clip_seconds)
-    ff(
-        "-ss", f"{lead:.3f}", "-t", f"{clip_seconds:.3f}", "-i", str(source),
-        "-filter_complex",
-        f"[0:v]scale=1920:1080,setsar=1,fps=25,"
-        f"tpad=stop_mode=clone:stop_duration={clip_seconds:.3f}[v];"
-        f"anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={clip_seconds:.3f}[a]",
-        "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
-        "-t", f"{clip_seconds:.3f}", str(out),
+def build_segments(manifest: dict, recording: dict) -> list[dict]:
+    """One entry per on-screen segment, intro through outro."""
+    by_id = {item["id"]: item for item in recording["recorded"]}
+    segments = []
+
+    def add(seg: dict) -> None:
+        if seg["id"] not in by_id:
+            raise SystemExit(f"Missing recording for {seg['id']}")
+        segments.append(seg)
+
+    intro = manifest["intro"]
+    add(
+        {
+            "id": "00-intro",
+            "kind": "intro",
+            "video": pathlib.Path(by_id["00-intro"]["video"]),
+            "target": float(intro["duration"]),
+            "audio": None,
+        }
     )
-    return out
+
+    for scene in manifest["scenes"]:
+        clean = AUDIO / scene["audioFile"]
+        if not clean.is_file():
+            raise SystemExit(f"Missing narration {clean}")
+        add(
+            {
+                "id": scene["id"],
+                "kind": "scene",
+                "video": pathlib.Path(by_id[scene["id"]]["video"]),
+                "target": float(scene["targetDuration"]),
+                "audio": clean,
+                "audioDuration": float(scene["audioDuration"]),
+            }
+        )
+
+    outro = manifest["outro"]
+    clean = AUDIO / outro["audioFile"]
+    if not clean.is_file():
+        raise SystemExit(f"Missing narration {clean}")
+    add(
+        {
+            "id": "outro",
+            "kind": "outro",
+            "video": pathlib.Path(by_id["outro"]["video"]),
+            "target": float(outro["targetDuration"]),
+            "audio": clean,
+            "audioDuration": float(outro["audioDuration"]),
+        }
+    )
+    return segments
+
+
+def lead_for(record: dict, segment: dict) -> float:
+    """Seconds of pre-content picture to skip.
+
+    App scenes record their own lead-in (page load, scenario switch). Title cards
+    are recorded for exactly their target length, so any excess is lead-in.
+    """
+    if segment["kind"] == "scene":
+        return max(0.0, float(record.get("lead") or 0.0))
+    source = video_duration(segment["video"])
+    return max(0.0, source - segment["target"])
 
 
 def srt_time(seconds: float) -> str:
@@ -119,26 +141,26 @@ def srt_time(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{whole:02d},{millis:03d}"
 
 
-def write_captions(manifest: dict) -> int:
+def write_captions(manifest: dict, segments: list[dict]) -> tuple[int, list[tuple[float, float, str]]]:
+    """Cue times from the exact cumulative target durations.
+
+    `caption["at"]` already includes the 0.30s lead-in, so a cue lands when the
+    word is heard rather than when the scene begins.
+    """
     cues: list[tuple[float, float, str]] = []
-    cursor = float(manifest["intro"]["duration"])
-    for scene in manifest["scenes"]:
-        for caption in scene.get("captions", []):
+    cursor = 0.0
+    for segment in segments:
+        if segment["id"] == "00-intro":
+            cursor += segment["target"]
+            continue
+        source = manifest["outro"] if segment["id"] == "outro" else next(
+            scene for scene in manifest["scenes"] if scene["id"] == segment["id"]
+        )
+        for caption in source.get("captions", []):
             start = cursor + caption["at"]
             end = cursor + caption.get("until", caption["at"] + 2)
-            cues.append((start, end, caption["text"]))
-        # The closing line is spoken on screen but not in the voice track, so it
-        # must be in the SRT too — otherwise the subtitle file disagrees with the
-        # picture it is shipped beside.
-        if scene.get("hold"):
-            spoken_end = scene["audio_start"] + scene["narration"]
-            start = cursor + min(scene["clip"] - 1.2, spoken_end + 0.45)
-            cues.append((start, cursor + scene["clip"], scene["hold"]))
-        cursor += scene["clip"]
-    for caption in manifest["outro"].get("captions", []):
-        start = cursor + caption["at"]
-        end = cursor + caption.get("until", caption["at"] + 2)
-        cues.append((start, end, caption["text"]))
+            cues.append((start, min(end, cursor + segment["target"] - 0.05), caption["text"]))
+        cursor += segment["target"]
 
     lines = []
     for index, (start, end, text) in enumerate(cues, 1):
@@ -147,7 +169,7 @@ def write_captions(manifest: dict) -> int:
         lines.append(text)
         lines.append("")
     CAPTIONS.write_text("\n".join(lines), encoding="utf-8")
-    return len(cues)
+    return len(cues), cues
 
 
 def main() -> int:
@@ -159,66 +181,131 @@ def main() -> int:
             print("  - " + problem, file=sys.stderr)
         return 1
 
-    by_id = {item["id"]: item for item in recording["recorded"]}
-    required = ["00-intro"] + [scene["id"] for scene in manifest["scenes"]] + ["outro"]
-    missing = [key for key in required if key not in by_id]
-    if missing:
-        print(f"Missing recordings: {', '.join(missing)}", file=sys.stderr)
+    segments = build_segments(manifest, recording)
+    total_target = round(sum(segment["target"] for segment in segments), 3)
+    if total_target >= 120.0:
+        print(f"Total {total_target:.2f}s is over the 120s cap", file=sys.stderr)
         return 1
 
-    MUXED.mkdir(parents=True, exist_ok=True)
-    for stale in MUXED.glob("*.mp4"):
-        stale.unlink()
+    # Short scenes cannot carry their beat list; catch that before encoding.
+    for segment in segments:
+        if segment["kind"] != "scene":
+            continue
+        if segment["audioDuration"] + storyboard.PAD < 2.0:
+            print(f"{segment['id']}: too short to show anything", file=sys.stderr)
+            return 1
 
-    parts = []
-    parts.append(cards("00-intro", manifest["intro"]["duration"]))
-    shape = {"width": manifest["width"], "height": manifest["height"], "fps": manifest["fps"]}
-    for scene in manifest["scenes"]:
-        parts.append(mux(by_id[scene["id"]], scene, scene["narration"], shape))
-        print(f"  muxed {scene['id']} ({scene['clip']:.2f}s)")
-    parts.append(mux(by_id["outro"], manifest["outro"], manifest["outro"]["narration"], shape))
-    print(f"  muxed outro ({manifest['outro']['clip']:.2f}s)")
+    args: list[str] = []
+    # All video inputs first, then all audio inputs. The filtergraph addresses
+    # audio as `[len(segments) + n:a]`, so the two orders must agree — mixing
+    # them makes ffmpeg resolve `:a` against a video-only input and fail.
+    for segment in segments:
+        args += ["-i", str(segment["video"])]
 
-    listing = MUXED / "concat.txt"
-    listing.write_text("".join(f"file '{part.as_posix()}'\n" for part in parts), encoding="utf-8")
+    video_inputs = len(segments)
+    audio_index = video_inputs
+    for segment in segments:
+        if segment["audio"] is not None:
+            args += ["-i", str(segment["audio"])]
+            segment["audioIndex"] = audio_index
+            audio_index += 1
+
+    # Rebuild the graph now that audio indices are known.
+    chains: list[str] = []
+    labels: list[str] = []
+    by_id = {item["id"]: item for item in recording["recorded"]}
+    for index, segment in enumerate(segments):
+        target = segment["target"]
+        lead = lead_for(by_id[segment["id"]], segment)
+        chains.append(
+            f"[{index}:v]"
+            f"trim=start={lead:.3f},setpts=PTS-STARTPTS,"
+            f"scale={WIDTH}:{HEIGHT},setsar=1,fps={FPS},format=yuv420p,"
+            f"tpad=stop_mode=clone:stop_duration={target:.3f},"
+            f"trim=duration={target:.3f},setpts=PTS-STARTPTS[v{index}]"
+        )
+        if segment["audio"] is None:
+            chains.append(
+                f"anullsrc=channel_layout=stereo:sample_rate={media.SAMPLE_RATE},"
+                f"atrim=duration={target:.3f},asetpts=PTS-STARTPTS,"
+                f"aformat=sample_fmts=fltp:sample_rates={media.SAMPLE_RATE}:channel_layouts=stereo"
+                f"[a{index}]"
+            )
+        else:
+            chains.append(
+                f"[{segment['audioIndex']}:a]"
+                f"adelay={int(storyboard.LEAD * 1000)}|{int(storyboard.LEAD * 1000)},"
+                f"apad=pad_dur={storyboard.TRAIL},"
+                f"atrim=duration={target:.3f},asetpts=PTS-STARTPTS,"
+                f"aresample={media.SAMPLE_RATE},"
+                f"aformat=sample_fmts=fltp:sample_rates={media.SAMPLE_RATE}:channel_layouts=stereo"
+                f"[a{index}]"
+            )
+        labels.append(f"[v{index}][a{index}]")
+
+    chains.append(f"{''.join(labels)}concat=n={len(segments)}:v=1:a=1[outv][outa]")
 
     DEMO.mkdir(parents=True, exist_ok=True)
     ff(
-        "-f", "concat", "-safe", "0", "-i", str(listing),
-        "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-pix_fmt", "yuv420p",
-        "-profile:v", "high", "-level", "4.2", "-g", "50", "-keyint_min", "25",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-        "-movflags", "+faststart", "-shortest", str(FINAL),
+        *args,
+        "-filter_complex", ";".join(chains),
+        "-map", "[outv]", "-map", "[outa]",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.2",
+        "-c:a", "aac", "-b:a", "192k", "-ar", str(media.SAMPLE_RATE), "-ac", "2",
+        "-movflags", "+faststart",
+        str(FINAL),
     )
 
-    cues = write_captions(manifest)
+    cues, cue_list = write_captions(manifest, segments)
     information = media.stream_info(FINAL)
     size_mb = FINAL.stat().st_size / 1024 / 1024
 
     print(f"\n  {FINAL.relative_to(ROOT)}")
     print(f"  {information.get('width')}x{information.get('height')}  {information.get('fps')} fps")
-    print(f"  duration {information['duration']:.3f}s  ({information['duration'] / 60:.2f} min)")
+    print(f"  duration {information['duration']:.3f}s  (sum of targets {total_target:.3f}s)")
     print(f"  streams: video={information['video']} audio={information['audio']}")
     print(f"  size {size_mb:.2f} MB")
     print(f"  {CAPTIONS.relative_to(ROOT)}: {cues} cues")
+
+    boundaries = []
+    cursor = 0.0
+    for segment in segments:
+        boundaries.append((segment["id"], cursor, cursor + segment["target"]))
+        cursor += segment["target"]
+    print("\n  segment boundaries:")
+    for name, start, end in boundaries:
+        print(f"    {name:<9} {start:7.2f} -> {end:7.2f}  ({end - start:.2f}s)")
 
     failures = []
     if not information["video"]:
         failures.append("no video stream")
     if not information["audio"]:
         failures.append("no audio stream")
-    if (information.get("width"), information.get("height")) != (1920, 1080):
+    if (information.get("width"), information.get("height")) != (WIDTH, HEIGHT):
         failures.append(f"resolution is {information.get('width')}x{information.get('height')}")
     if information["duration"] >= 120:
         failures.append(f"duration {information['duration']:.2f}s is not under 120s")
     if cues == 0:
         failures.append("captions.srt is empty")
+    if abs(information["duration"] - total_target) > 0.10:
+        failures.append(
+            f"encoded duration {information['duration']:.2f}s != planned {total_target:.2f}s"
+        )
 
     if failures:
         print("\nASSEMBLY FAILED", file=sys.stderr)
         for failure in failures:
             print("  - " + failure, file=sys.stderr)
         return 1
+
+    (WORK / "segments.json").write_text(
+        json.dumps(
+            [{"id": n, "start": s, "end": e} for n, s, e in boundaries],
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     print("\nASSEMBLY OK")
     return 0
 

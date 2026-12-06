@@ -195,7 +195,7 @@ Every one of those is a reload away from the starting state; nothing is persiste
 ## Assets
 
 - [README.md](README.md) — architecture, dialect notes, limitations
-- [demo/RippleGraph-Demo-2min.mp4](demo/RippleGraph-Demo-2min.mp4) — 1:34 narrated walkthrough, 1920x1080
+- [demo/RippleGraph-Demo-2min.mp4](demo/RippleGraph-Demo-2min.mp4) — 1:01 narrated walkthrough, 1920x1080, 30 fps
 - [demo/captions.srt](demo/captions.srt) — subtitles for the film
 - [demo/screenshots/](demo/screenshots) — five gallery stills
 - [schema/ripplegraph.cypher](schema/ripplegraph.cypher) — the demo graph as native Cypher

@@ -102,12 +102,20 @@ def serve() -> subprocess.Popen | None:
 
 
 def narrate() -> dict:
-    step(3, "Narration and timing")
+    step(3, "Narration (measured, verified, 48kHz stereo)")
     shell([sys.executable, str(SCRIPTS / "demo_narration.py"), "narrate"])
     manifest = json.loads((WORK / "manifest.json").read_text(encoding="utf-8"))
     total = float(manifest["total"])
     if total >= MAX_SECONDS:
         raise SystemExit(f"Storyboard is {total:.2f}s, which is not under {MAX_SECONDS:.0f}s")
+
+    # Nothing silent or clipped may reach the assembler.
+    for scene in [*manifest["scenes"], manifest["outro"]]:
+        levels = scene["levels"]
+        if scene["audioDuration"] < 2.0:
+            raise SystemExit(f"{scene['id']}: voice is only {scene['audioDuration']:.2f}s")
+        if levels["mean"] <= -35 or levels["peak"] <= -15:
+            raise SystemExit(f"{scene['id']}: voice is too quiet {levels}")
     return manifest
 
 
@@ -147,8 +155,13 @@ def assemble() -> dict:
     return info
 
 
+def verify_audio() -> None:
+    step(6, "Audio continuity and quality gate")
+    shell([sys.executable, str(SCRIPTS / "verify_demo_audio.py")])
+
+
 def screenshots() -> None:
-    step(6, "Gallery screenshots")
+    step(7, "Gallery screenshots")
     if sys.platform == "win32":
         shell(["cmd", "/c", "node", str(SCRIPTS / "capture_screenshots.mjs")])
     else:
@@ -158,7 +171,7 @@ def screenshots() -> None:
 def clean() -> None:
     """Drop the intermediates. The finished artefacts live in demo/."""
     removed = 0
-    for folder in ("clips", "muxed", "audio"):
+    for folder in ("clips", "muxed", "audio", "tts-raw"):
         target = WORK / folder
         if target.is_dir():
             shutil.rmtree(target)
@@ -181,6 +194,7 @@ def main() -> int:
         manifest = narrate()
         record()
         info = assemble()
+        verify_audio()
         if not args.skip_shots:
             screenshots()
     finally:
