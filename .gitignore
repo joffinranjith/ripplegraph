@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+
+# Local environment — never commit a key
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Local Relate database files created by scripts/setup_relate.*
+*.rl
+# …except the one store built from schema/ripplegraph.cypher and committed as
+# evidence that the bundle replays into the real engine (see README).
+!ripplegraph.rl
+ripplegraph-export.json
+
+# Scratch space for engine probes
+.scratch/

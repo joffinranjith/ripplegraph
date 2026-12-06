@@ -1,0 +1,42 @@
+{
+  "name": "ripplegraph",
+  "private": true,
+  "version": "1.0.0",
+  "description": "RippleGraph — local-first architectural intelligence on Relate by Neo4j",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify:ui": "node scripts/verify_ui.mjs",
+    "verify:modals": "node scripts/verify_modals.mjs",
+    "shots": "node scripts/capture_screenshots.mjs",
+    "demo": "python scripts/produce_demo_video.py"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "playwright": "^1.65.2",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  }
+}

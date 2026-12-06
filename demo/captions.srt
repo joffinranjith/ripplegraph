@@ -1,0 +1,111 @@
+1
+00:00:05,300 --> 00:00:08,063
+A payments gateway, three problems at once: a
+
+2
+00:00:08,063 --> 00:00:10,643
+critical CVE, two architecture rules being
+
+3
+00:00:10,643 --> 00:00:13,468
+broken, and a refactor due. None of those live
+
+4
+00:00:13,468 --> 00:00:14,880
+in the same tool today.
+
+5
+00:00:15,330 --> 00:00:18,500
+One repo, every question answered from the same graph.
+
+6
+00:00:19,900 --> 00:00:22,553
+One function, signPayload. RippleGraph walks
+
+7
+00:00:22,553 --> 00:00:25,326
+five hops both ways, and separates what breaks
+
+8
+00:00:25,326 --> 00:00:28,100
+downstream from what this depends on upstream.
+
+9
+00:00:28,100 --> 00:00:30,270
+Three public endpoints, risk eighty.
+
+10
+00:00:30,720 --> 00:00:34,300
+Downstream impact and upstream callers, never mixed.
+
+11
+00:00:35,700 --> 00:00:38,193
+The Cypher console runs the same graph. One
+
+12
+00:00:38,193 --> 00:00:40,745
+hop from a CVSS nine point eight to a public
+
+13
+00:00:40,745 --> 00:00:43,238
+webhook, and this is the exact envelope the
+
+14
+00:00:43,238 --> 00:00:44,920
+native Relate engine returns.
+
+15
+00:00:45,370 --> 00:00:49,300
+Same envelope the native engine returns, byte for byte.
+
+16
+00:00:50,700 --> 00:00:53,207
+Now three agents. Agent Security tries to
+
+17
+00:00:53,207 --> 00:00:55,714
+write applyDiscounts, a different file, a
+
+18
+00:00:55,714 --> 00:00:58,344
+different module. It is blocked: three hops
+
+19
+00:00:58,344 --> 00:00:59,750
+through the call graph.
+
+20
+00:01:00,200 --> 00:01:05,100
+Agent-Security blocked three hops from the file it wants.
+
+21
+00:01:06,500 --> 00:01:09,626
+Governance is a path, not a tag. Every fix is
+
+22
+00:01:09,626 --> 00:01:12,822
+a real graph patch, so the score moves because
+
+23
+00:01:12,822 --> 00:01:15,810
+the graph changed. Zero keys, zero servers,
+
+24
+00:01:15,810 --> 00:01:17,130
+one property graph.
+
+25
+00:01:17,580 --> 00:01:22,100
+Two real patches: score 56 to 81, because the graph changed.
+
+26
+00:01:23,100 --> 00:01:25,750
+One bundle, three ways to check it: the app
+
+27
+00:01:25,750 --> 00:01:28,400
+you just used, a Cypher export, and a store
+
+28
+00:01:28,400 --> 00:01:30,680
+replayed by the native Relate engine.
